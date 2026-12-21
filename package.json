@@ -1,6 +1,6 @@
 {
   "name": "pt-gen-refactor",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "PT-Gen rewritten on Hono + TypeScript. Douban, IMDb, Bangumi, TMDB, Trakt, Steam, Melon, QQ Music and Hongguo metadata with a multi-language UI. Deployable to Cloudflare Workers / Vercel / Node.js / Bun / EdgeOne Makers.",

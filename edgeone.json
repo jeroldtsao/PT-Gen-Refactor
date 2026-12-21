@@ -22,6 +22,14 @@
     {
       "source": "/openapi.json",
       "destination": "/api/openapi.json"
+    },
+    {
+      "source": "/img",
+      "destination": "/api/img"
+    },
+    {
+      "source": "/img/",
+      "destination": "/api/img"
     }
   ],
   "caches": [

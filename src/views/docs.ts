@@ -178,6 +178,8 @@ function renderEndpointTable(copy: DocCopy): string {
         <tr><td><code>GET /api/v1/providers</code></td><td>— 数据源目录：可用 <code>provider</code>、别名与能力</td></tr>
         <tr><td><code>GET /api/v1/douban/cookie-status</code></td><td>检查 Cookie 登录态（缓存 10 分钟，<code>refresh=1</code> 强制刷新）</td></tr>
         <tr><td><code>GET /api/v1/egress</code></td><td>出口自检：实际出口 IP + IMDb 通道可达性（外部后端或 GraphQL）</td></tr>
+        <tr><td><code>GET / POST /api/media-id-bridge</code></td><td><code>imdbid</code> / <code>doubanid</code> / <code>name</code>（+ <code>year</code>）互查；<code>bangumi=1</code> 补全 Bangumi 动画条目链接</td></tr>
+        <tr><td><code>GET /img?url=</code></td><td>图片代理（域名白名单内，绕过豆瓣图片防盗链）</td></tr>
         <tr><td><code>GET /api/auth/challenge</code></td><td>— 获取 PoW 挑战（公开）</td></tr>
         <tr><td><code>POST /api/auth/session</code></td><td><code>challenge</code>, <code>solution</code> — 换取 HttpOnly 会话 Cookie</td></tr>
         <tr><td><code>GET /api/auth/session</code></td><td>— 查询当前会话状态</td></tr>

@@ -349,6 +349,118 @@ const LEGACY_PATHS: Dict = {
     },
 }
 
+const BRIDGE_ITEM_SCHEMA: Dict = {
+    type: 'object',
+    properties: {
+        doubanid: {type: ['integer', 'string']},
+        imdbid: {type: 'string', example: 'tt0111161'},
+        name: {type: 'string'},
+        year: {type: 'string', example: '1994'},
+        tmdbid: {type: ['integer', 'string']},
+        tmdbtype: {type: 'string', enum: ['movie', 'tv']},
+        bangumiid: {type: 'string', description: '仅在 `bangumi=1` 且匹配到动画条目时返回'},
+        bangumi: {type: 'string', format: 'uri', description: 'Bangumi 条目链接，例如 https://bangumi.tv/subject/10380'},
+    },
+}
+
+const BRIDGE_PARAMS: Dict[] = [
+    {name: 'imdbid', in: 'query', required: false, schema: {type: 'string', example: 'tt0111161'}},
+    {name: 'doubanid', in: 'query', required: false, schema: {type: 'string', example: '1292052'}},
+    {name: 'name', in: 'query', required: false, schema: {type: 'string'}},
+    {name: 'year', in: 'query', required: false, schema: {type: 'string', pattern: '^\\d{4}$'}},
+    {
+        name: 'bangumi',
+        in: 'query',
+        required: false,
+        schema: {type: 'string', enum: ['1', 'true']},
+        description: '按片名在 Bangumi 搜索动画条目并补全 `bangumiid` / `bangumi`',
+    },
+]
+
+/** fork 自定义接口：媒体 ID 桥接与图片代理 */
+const CUSTOM_PATHS: Dict = {
+    '/api/media-id-bridge': {
+        get: {
+            tags: ['bridge'],
+            operationId: 'mediaIdBridge',
+            summary: '媒体 ID 桥接',
+            description:
+                '在 IMDb ID、豆瓣 ID、片名（+年份）之间互查；`imdbid` 查询优先走 TMDB external_ids，' +
+                '必要时回退 IMDb / WMDB / 豆瓣搜索。传 `bangumi=1` 可补全 Bangumi 动画条目链接。',
+            parameters: [...BRIDGE_PARAMS, ...COMMON_HEADER_PARAMS],
+            responses: {
+                200: ok({
+                    type: 'array',
+                    items: {$ref: '#/components/schemas/BridgeItem'},
+                    description: '桥接结果列表（`message` 为查询类型 imdbid / doubanid / name）',
+                }, '桥接结果'),
+                400: errorResponse('参数缺失或格式非法'),
+                401: errorResponse('缺少或无效的凭据'),
+                404: errorResponse('未找到对应条目'),
+                429: errorResponse('触发限流'),
+                502: errorResponse('上游异常'),
+                504: errorResponse('上游超时'),
+            },
+        },
+        post: {
+            tags: ['bridge'],
+            operationId: 'mediaIdBridgePost',
+            summary: '媒体 ID 桥接（JSON body）',
+            description: '参数同 GET，放在 JSON body 中（`imdbid` / `doubanid` / `name` / `year` / `bangumi`）。',
+            requestBody: {
+                required: true,
+                content: {
+                    'application/json': {
+                        schema: {
+                            type: 'object',
+                            properties: {
+                                imdbid: {type: 'string'},
+                                doubanid: {type: 'string'},
+                                name: {type: 'string'},
+                                year: {type: 'string'},
+                                bangumi: {type: ['boolean', 'string', 'integer']},
+                            },
+                        },
+                    },
+                },
+            },
+            responses: {
+                200: ok({type: 'array', items: {$ref: '#/components/schemas/BridgeItem'}}, '桥接结果'),
+                400: errorResponse('参数缺失或格式非法'),
+                401: errorResponse('缺少或无效的凭据'),
+                404: errorResponse('未找到对应条目'),
+                429: errorResponse('触发限流'),
+            },
+        },
+    },
+    '/img': {
+        get: {
+            tags: ['bridge'],
+            operationId: 'imageProxy',
+            summary: '图片代理',
+            description:
+                '代理获取外部图片（主要用于绕过豆瓣图片 Referer 防盗链）。仅允许协议为 http/https、' +
+                '默认端口且域名在内置图片 CDN 白名单（或 `IMG_PROXY_ALLOWED_HOSTS`）内的 URL；' +
+                '上游返回非图片 Content-Type 时拒绝。成功返回图片二进制流。',
+            parameters: [
+                {name: 'url', in: 'query', required: true, schema: {type: 'string', format: 'uri'}},
+                ...COMMON_HEADER_PARAMS,
+            ],
+            responses: {
+                200: {
+                    description: '图片内容',
+                    content: {'image/*': {schema: {type: 'string', format: 'binary'}}},
+                },
+                400: errorResponse('缺少 url 或 URL 非法'),
+                401: errorResponse('缺少或无效的凭据'),
+                403: errorResponse('图片域名不在白名单内'),
+                429: errorResponse('触发限流'),
+                502: errorResponse('上游异常或返回非图片内容'),
+            },
+        },
+    },
+}
+
 export function buildOpenApiDocument(): Dict {
     return {
         openapi: '3.1.0',
@@ -373,12 +485,14 @@ export function buildOpenApiDocument(): Dict {
             {name: 'meta', description: '配置、目录、健康与运行时信息'},
             {name: 'auth', description: '浏览器 UI 的 PoW 会话'},
             {name: 'legacy', description: '兼容旧路径（已弃用，仅保留可用）'},
+            {name: 'bridge', description: '媒体 ID 桥接与图片代理'},
         ],
         paths: {
             // 其余 v1 端点（目录、解析、各数据源搜索、带媒体类型的详情）与兼容路径；
             // 以下显式定义的键优先
             ...EXTRA_V1_PATHS,
             ...LEGACY_PATHS,
+            ...CUSTOM_PATHS,
             '/api/v1/{provider}/{id}': {
                 get: {
                     tags: ['detail'],
@@ -646,6 +760,7 @@ export function buildOpenApiDocument(): Dict {
                     },
                 },
                 Providers: PROVIDERS_SCHEMA,
+                BridgeItem: BRIDGE_ITEM_SCHEMA,
                 Config: {
                     type: 'object',
                     additionalProperties: true,

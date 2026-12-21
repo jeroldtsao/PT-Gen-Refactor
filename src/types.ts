@@ -9,6 +9,8 @@ export interface Bindings {
     POW_DIFFICULTY?: string
     /** 允许跨源访问的 Origin 白名单（逗号分隔）；未配置时仅允许同源 */
     CORS_ORIGINS?: string
+    /** `/img` 代理额外允许的域名后缀（逗号 / 换行分隔），追加在内置图片 CDN 白名单之后 */
+    IMG_PROXY_ALLOWED_HOSTS?: string
     IMDB_COOKIE?: string
     IMDB_WAF_TOKEN?: string
     DOUBAN_COOKIE?: string

@@ -128,6 +128,7 @@ npm run build
 | `TRAKT_ACCESS_TOKEN`       | 否  |                                                                       Trakt 访问令牌（可选，用于私有数据）                                                                       |
 | `BANGUMI_ACCESS_TOKEN`     | 否  |                                                                     Bangumi Access Token（可选，提高 API 额度）                                                                     |
 | `CORS_ORIGINS`             | 否  |                                                       跨源 CORS 白名单（逗号 / 分号 / 空白分隔）；默认仅允许同源                                                       |
+| `IMG_PROXY_ALLOWED_HOSTS`  | 否  |                                            `/img` 代理额外允许的域名后缀（逗号 / 换行分隔），追加在内置图片 CDN 白名单之后                                            |
 | `CACHE_TTL_SECONDS`        | 否  |                                                                    缓存 TTL，默认 `600`（进程内与持久层共用）                                                                     |
 | `RATING_REFRESH_SECONDS`   | 否  |                                                     命中缓存后回源比对评分的间隔，默认 `1296000`（15 天）；`0` 关闭；正数限制在 30 秒–30 天                                                      |
 | `ENABLED_CACHE`            | 否  |                                                                  `false` 关闭持久化缓存层；进程内缓存不受影响，默认开启                                                                  |
@@ -303,6 +304,74 @@ GET /api/v1/imdb/search?q=shawshank&limit=10
 | `GET /health` 或 `/api/health`             | 健康检查                            |
 | `GET /docs`                               | 内置 API 文档页                      |
 | `GET /openapi.json` 或 `/api/openapi.json` | OpenAPI 3.1 描述                  |
+| `GET / POST /api/media-id-bridge`         | 媒体 ID 桥接（IMDb / 豆瓣 / 片名互查，可选 Bangumi 补全） |
+| `GET /img?url=`                           | 图片代理（域名白名单，绕过豆瓣防盗链）             |
+
+### 媒体 ID 桥接与图片代理（fork 扩展）
+
+#### `GET / POST /api/media-id-bridge`
+
+用于在 IMDb ID、豆瓣 ID、片名之间桥接，并可按需补全 Bangumi 条目链接。需要鉴权（与其它 `/api/*` 相同）。
+
+| 参数       | 说明                                                                 |
+|----------|--------------------------------------------------------------------|
+| `imdbid` | IMDb ID，如 `tt0111161`；优先走 TMDB `external_ids` 精确匹配，失败回退 IMDb / WMDB / 豆瓣搜索 |
+| `doubanid` | 豆瓣 ID，如 `1292052`；优先 WMDB 详情，失败回退豆瓣条目页                           |
+| `name`   | 片名（中英文皆可）                                                          |
+| `year`   | 年份 `YYYY`，仅在 `name` 查询时使用                                          |
+| `bangumi` | `1` / `true` 时按片名在 Bangumi 搜索动画条目，命中时补充 `bangumiid` 与 `bangumi` 链接    |
+
+`imdbid`、`doubanid`、`name` 至少提供一个，优先级 `imdbid` > `doubanid` > `name`。
+POST 请求可把参数放在 JSON body 中（`Content-Type: application/json`）。
+
+返回统一信封，`data` 为数组，`message` 为查询类型（`imdbid` / `doubanid` / `name`）：
+
+```json
+{
+  "code": 20000,
+  "message": "imdbid",
+  "data": [
+    {
+      "doubanid": 1292052,
+      "imdbid": "tt0111161",
+      "name": "肖申克的救赎",
+      "year": "1994",
+      "tmdbid": 278,
+      "tmdbtype": "movie",
+      "bangumiid": "10380",
+      "bangumi": "https://bangumi.tv/subject/10380"
+    }
+  ],
+  "error": null,
+  "meta": { "requestId": "…", "timestamp": "…", "durationMs": 120, "version": "2.1.0", "cached": false, "source": "api" }
+}
+```
+
+示例：
+
+```http
+GET /api/media-id-bridge?imdbid=tt0111161
+GET /api/media-id-bridge?doubanid=1292052
+GET /api/media-id-bridge?name=星际牛仔&year=1998&bangumi=1
+POST /api/media-id-bridge
+Content-Type: application/json
+
+{"name":"星际牛仔","year":"1998","bangumi":true}
+```
+
+#### `GET /img?url=`
+
+代理获取外部图片（主要用于绕过豆瓣图片的 Referer 防盗链），需要鉴权。仅放行协议为 `http/https`、
+标准端口且域名在内置图片 CDN 白名单（`doubanio.com`、`douban.com`、`tmdb.org`、`steamstatic.com`、
+`akamaihd.net`、`media-amazon.com`、`imdb.com`、`bgm.tv`、`bangumi.tv`、`m-team.cc`，可用
+`IMG_PROXY_ALLOWED_HOSTS` 追加）内的 URL；上游返回非图片 `Content-Type` 会直接拒绝。
+
+```http
+GET /img?url=https%3A%2F%2Fimg9.doubanio.com%2Fview%2Fphoto%2Fl%2Fpublic%2Fp2929427346.webp
+```
+
+> 鉴权头方式调用（v1 的 `?key=` 查询参数已移除，避免密钥进入访问日志）：
+> `Authorization: Bearer <API_TOKEN>` 或 `X-API-Key: <API_TOKEN>`。
 
 ## 前端
 

@@ -1,0 +1,27 @@
+# GitHub Actions 手动部署（.github/workflows/deploy-worker.yml）使用的配置。
+# 本地开发请复制 wrangler.toml.example 为 wrangler.toml。
+name = "pt-gen-refactor"
+main = "src/index.ts"
+compatibility_date = "2025-11-01"
+
+[observability]
+enabled = true
+
+[assets]
+directory = "./public"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/img", "/img/", "/health", "/health/", "/docs", "/docs/", "/openapi.json"]
+
+[vars]
+CACHE_TTL_SECONDS = "600"
+RATE_LIMIT_MAX = "60"
+SESSION_TTL_SECONDS = "1800"
+POW_DIFFICULTY = "12"
+ENABLED_CACHE = "true"
+ENABLED_DATABASE = "true"
+
+# 持久化缓存（pt-gen-cache 桶已存在；若未创建请先执行 wrangler r2 bucket create pt-gen-cache）
+# API_TOKEN / TMDB_API_KEY / DOUBAN_COOKIE 等密钥请用 wrangler secret put 配置，不要写在此文件。
+[[r2_buckets]]
+binding = "R2_BUCKET"
+bucket_name = "pt-gen-cache"

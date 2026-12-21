@@ -1,6 +1,23 @@
 # 版本更新说明
 
-## v2.0.1 (当前版本)
+## v2.1.0 (当前版本 · fork)
+
+基于上游 v2.0.1 重写架构，移植原 fork v1.1.0 的自定义能力：
+
+### 新增
+
+- 恢复 `GET / POST /api/media-id-bridge` 媒体 ID 桥接（`imdbid` / `doubanid` / `name` + `year`），重写为 TypeScript 并适配 v2 统一信封，`data` 为结果数组、`message` 为查询类型
+- 桥接新增 `bangumi=1` 参数：按片名在 Bangumi 搜索动画条目并补全 `bangumiid` / `bangumi` 链接（供 M-Team 等要求动画 Bangumi 链接的站点使用）
+- 恢复 `GET /img?url=` 图片代理，改为域名白名单 + 协议 / 端口 / Content-Type 校验（可用 `IMG_PROXY_ALLOWED_HOSTS` 追加域名），并纳入限流与鉴权
+- GitHub Actions 手动部署工作流适配 v2 构建流程（`wrangler.ci.toml`）
+
+### 不兼容变更（相对 fork v1.1.0）
+
+- 旧入口 `GET /api?url=` 已移除，改用 `GET /api/v1/resolve?url=`；响应改为统一信封（`data.format` / `data.link` 等）
+- `?key=` 查询参数鉴权已移除，外部客户端改用 `Authorization: Bearer <API_TOKEN>` 或 `X-API-Key: <API_TOKEN>`（`/api/*` 与 `/img` 均适用）
+- 未移植 `/api/cancel`（无调用方）
+
+## v2.0.1
 
 ### 修复与加固
 

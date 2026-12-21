@@ -13,6 +13,8 @@ import {resource} from './routes/resource'
 import {v1} from './routes/v1'
 import {search} from './routes/search'
 import {egress} from './routes/egress'
+import {bridge} from './routes/bridge'
+import {img} from './routes/img'
 import {handleHealth} from './routes/health'
 import {redactError} from './lib/redact'
 import {ApiError, toApiError} from './lib/errors'
@@ -116,6 +118,15 @@ app.get('/api/config', rateLimitMiddleware, (c) => {
     )
 })
 
+// 图片代理不在 /api 前缀下，但同样需要限流 + 鉴权
+const imgRoute = new Hono<AppEnv>()
+imgRoute.use('*', rateLimitMiddleware)
+imgRoute.use('*', authMiddleware)
+imgRoute.route('/', img)
+app.route('/img', imgRoute)
+// 部分平台（EdgeOne rewrite）只把 /api/* 转发进函数，额外挂一个内部别名
+app.route('/api/img', imgRoute)
+
 // UI 会话端点必须在 /api 鉴权中间件之前挂载
 app.route('/api/auth', auth)
 
@@ -168,6 +179,7 @@ api.route('/v1', v1)
 api.route('/imdb', imdb)
 api.route('/douban', douban)
 api.route('/search', search)
+api.route('/', bridge)
 api.route('/', providers)
 api.route('/egress', egress)
 // 旧版统一入口 `/api/{provider}/{id}` 最后挂载：具体路径（v1、search、cookie-status 等）优先
