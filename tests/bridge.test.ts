@@ -150,14 +150,6 @@ test('/api/media-id-bridge requires auth token and returns envelope', async () =
     assert.equal(missingBody.error?.type, 'BAD_REQUEST')
 })
 
-test('config falls back to legacy API_KEY secret name', () => {
-    const legacy = resolveConfig({API_KEY: 'legacy-key'})
-    assert.equal(legacy.apiToken, 'legacy-key')
-
-    const preferred = resolveConfig({API_TOKEN: 'new-key', API_KEY: 'legacy-key'})
-    assert.equal(preferred.apiToken, 'new-key')
-})
-
 test('/img validates protocol, credentials, ports and host allowlist', () => {
     const allowed = ['doubanio.com', 'douban.com', 'tmdb.org']
 

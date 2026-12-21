@@ -1,8 +1,6 @@
 /** 运行时可用的环境变量与绑定 / Runtime bindings and environment variables. */
 export interface Bindings {
     API_TOKEN?: string
-    /** v1 fork 使用的旧名称；未配置 API_TOKEN 时作为兼容回退 */
-    API_KEY?: string
     /** 服务端会话签名密钥；启用 UI 自动会话认证时必填 */
     AUTH_SECRET?: string
     /** UI 会话有效期（秒） */

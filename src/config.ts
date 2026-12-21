@@ -61,8 +61,7 @@ export function resolveConfig(env: Bindings | undefined): AppConfig {
 
     return {
         runtime,
-        // 兼容 v1 fork 的 Worker secret 名称 API_KEY：迁移期无需重新录入同一个密钥
-        apiToken: readEnv(env, 'API_TOKEN') ?? readEnv(env, 'API_KEY'),
+        apiToken: readEnv(env, 'API_TOKEN'),
         authSecret: readEnv(env, 'AUTH_SECRET'),
         sessionTtlSeconds: Math.min(86_400, Math.max(60, readNumber(env, 'SESSION_TTL_SECONDS', 1800))),
         // 前导零 bit 数：12 约 4096 次哈希，浏览器通常几百毫秒内完成
