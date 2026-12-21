@@ -1,0 +1,206 @@
+# PT-Gen API 测试文件（v2 接口）
+# 使用 IntelliJ HTTP Client / VS Code REST Client 运行
+# baseUrl / apiKey 从同目录 http-client.env.json 读取（该文件不入库），运行时选择 dev 或 prod 环境
+# 鉴权方式：X-API-Key 请求头（v2 已移除 ?key= 查询参数）
+
+### ========================================
+### 公共接口（无需鉴权）
+### ========================================
+
+### 健康检查
+GET {{baseUrl}}/api/health
+
+### 能力探测
+GET {{baseUrl}}/api/config
+
+### OpenAPI 描述
+GET {{baseUrl}}/openapi.json
+
+### ========================================
+### 统一详情入口 /api/v1/resolve
+### ========================================
+
+### 豆瓣电影（肖申克的救赎）
+GET {{baseUrl}}/api/v1/resolve?url=https://movie.douban.com/subject/1292052/
+X-API-Key: {{apiKey}}
+
+### 豆瓣读书
+GET {{baseUrl}}/api/v1/resolve?url=https://book.douban.com/subject/1084336/
+X-API-Key: {{apiKey}}
+
+### IMDb 电影（肖申克的救赎）
+GET {{baseUrl}}/api/v1/resolve?url=https://www.imdb.com/title/tt0111161/
+X-API-Key: {{apiKey}}
+
+### TMDB 电影
+GET {{baseUrl}}/api/v1/resolve?url=https://www.themoviedb.org/movie/278
+X-API-Key: {{apiKey}}
+
+### TMDB 剧集
+GET {{baseUrl}}/api/v1/resolve?url=https://www.themoviedb.org/tv/1396
+X-API-Key: {{apiKey}}
+
+### Bangumi 动画（星际牛仔）
+GET {{baseUrl}}/api/v1/resolve?url=https://bgm.tv/subject/253
+X-API-Key: {{apiKey}}
+
+### Steam 游戏（Cyberpunk 2077）
+GET {{baseUrl}}/api/v1/resolve?url=https://store.steampowered.com/app/1091500/
+X-API-Key: {{apiKey}}
+
+### Trakt 电影
+GET {{baseUrl}}/api/v1/resolve?url=https://trakt.tv/movies/independence-day-1996
+X-API-Key: {{apiKey}}
+
+### 关键词解析（先搜索再取第一条）
+GET {{baseUrl}}/api/v1/resolve?source=bangumi&q=孤独摇滚
+X-API-Key: {{apiKey}}
+
+### 精简字段 full=false
+GET {{baseUrl}}/api/v1/resolve?url=https://movie.douban.com/subject/1292052/&full=false
+X-API-Key: {{apiKey}}
+
+### ========================================
+### 统一详情入口 /api/v1/{provider}/{id}
+### ========================================
+
+### 豆瓣
+GET {{baseUrl}}/api/v1/douban/1292052
+X-API-Key: {{apiKey}}
+
+### IMDb
+GET {{baseUrl}}/api/v1/imdb/tt0111161
+X-API-Key: {{apiKey}}
+
+### TMDB（type 可放 query 或路径）
+GET {{baseUrl}}/api/v1/tmdb/1396?type=tv
+X-API-Key: {{apiKey}}
+
+### TMDB（type 放路径）
+GET {{baseUrl}}/api/v1/tmdb/tv/1396
+X-API-Key: {{apiKey}}
+
+### Bangumi
+GET {{baseUrl}}/api/v1/bangumi/253
+X-API-Key: {{apiKey}}
+
+### Steam
+GET {{baseUrl}}/api/v1/steam/1091500
+X-API-Key: {{apiKey}}
+
+### 数据源目录
+GET {{baseUrl}}/api/v1/providers
+X-API-Key: {{apiKey}}
+
+### ========================================
+### 搜索
+### ========================================
+
+### 聚合搜索（auto）
+GET {{baseUrl}}/api/v1/search?q=流浪地球&source=auto&limit=10
+X-API-Key: {{apiKey}}
+
+### 豆瓣搜索
+GET {{baseUrl}}/api/v1/douban/search?q=流浪地球&limit=5
+X-API-Key: {{apiKey}}
+
+### IMDb 搜索
+GET {{baseUrl}}/api/v1/imdb/search?q=shawshank&limit=5
+X-API-Key: {{apiKey}}
+
+### Bangumi 搜索（动画）
+GET {{baseUrl}}/api/v1/bangumi/search?q=进击的巨人&type=anime&limit=5
+X-API-Key: {{apiKey}}
+
+### TMDB 搜索
+GET {{baseUrl}}/api/v1/tmdb/search?q=流浪地球&limit=5
+X-API-Key: {{apiKey}}
+
+### Steam 搜索
+GET {{baseUrl}}/api/v1/steam/search?q=cyberpunk&limit=5
+X-API-Key: {{apiKey}}
+
+### ========================================
+### 媒体 ID 桥接接口
+### 路径: /api/media-id-bridge（GET / POST）
+### ========================================
+
+### GET - 豆瓣 ID 查询
+GET {{baseUrl}}/api/media-id-bridge?doubanid=1292052
+X-API-Key: {{apiKey}}
+
+### GET - IMDb ID 查询（TMDB 精确匹配优先）
+GET {{baseUrl}}/api/media-id-bridge?imdbid=tt12912830
+X-API-Key: {{apiKey}}
+
+### GET - 名称查询
+GET {{baseUrl}}/api/media-id-bridge?name=消失的人
+X-API-Key: {{apiKey}}
+
+### GET - 名称 + 年份
+GET {{baseUrl}}/api/media-id-bridge?name=进击的巨人&year=2013
+X-API-Key: {{apiKey}}
+
+### GET - 名称 + 补全 Bangumi 链接（动画资源）
+GET {{baseUrl}}/api/media-id-bridge?name=进击的巨人&bangumi=1
+X-API-Key: {{apiKey}}
+
+### POST - 豆瓣 ID
+POST {{baseUrl}}/api/media-id-bridge
+X-API-Key: {{apiKey}}
+Content-Type: application/json
+
+{
+  "doubanid": "1292052"
+}
+
+### POST - IMDb ID
+POST {{baseUrl}}/api/media-id-bridge
+X-API-Key: {{apiKey}}
+Content-Type: application/json
+
+{
+  "imdbid": "tt0111161"
+}
+
+### POST - 名称 + 年份 + Bangumi 补全
+POST {{baseUrl}}/api/media-id-bridge
+X-API-Key: {{apiKey}}
+Content-Type: application/json
+
+{
+  "name": "进击的巨人",
+  "year": "2013",
+  "bangumi": true
+}
+
+### 缺少参数（预期 40000 BAD_REQUEST）
+GET {{baseUrl}}/api/media-id-bridge
+X-API-Key: {{apiKey}}
+
+### ========================================
+### 图片代理 /img
+### 仅允许内置图片 CDN 白名单域名
+### ========================================
+
+### 代理豆瓣图片（预期 200 image/*）
+GET {{baseUrl}}/img?url=https%3A%2F%2Fimg9.doubanio.com%2Fview%2Fphoto%2Fl%2Fpublic%2Fp2929427346.webp
+X-API-Key: {{apiKey}}
+
+### 非白名单域名（预期 403）
+GET {{baseUrl}}/img?url=http%3A%2F%2Fexample.com%2Fa.jpg
+X-API-Key: {{apiKey}}
+
+### ========================================
+### 鉴权与错误示例
+### ========================================
+
+### 未携带 API Key（预期 401）
+GET {{baseUrl}}/api/v1/resolve?url=https://movie.douban.com/subject/1292052/
+
+### 错误的 API Key（预期 401）
+GET {{baseUrl}}/api/v1/resolve?url=https://movie.douban.com/subject/1292052/
+X-API-Key: invalid-key
+
+### 旧 ?key= 方式（v2 已移除，预期 401）
+GET {{baseUrl}}/img?url=https%3A%2F%2Fimg9.doubanio.com%2Fa.jpg&key={{apiKey}}

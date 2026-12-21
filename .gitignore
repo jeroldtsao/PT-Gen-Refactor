@@ -71,3 +71,6 @@ frontend/public/.well-known/
 .env*
 !.env.example
 docs
+# HTTP client 本地环境（含密钥，不入库）与保存的响应
+http/http-client.env.json
+http/response/
