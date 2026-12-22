@@ -313,7 +313,11 @@ function decode<T>(
         candidate.v === ENVELOPE_VERSION &&
         typeof candidate.ts === 'number' &&
         Number.isFinite(candidate.ts) &&
-        'data' in candidate
+        // 缓存调用方都按对象存取；损坏的 null / primitive / array 值必须视为
+        // 未命中，不能让它们进入格式化或业务层后触发同步 500。
+        candidate.data !== null &&
+        typeof candidate.data === 'object' &&
+        !Array.isArray(candidate.data)
 
     if (wrapped) {
         if (ttlSeconds !== undefined) {

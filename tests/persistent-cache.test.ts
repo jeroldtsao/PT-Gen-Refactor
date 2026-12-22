@@ -64,6 +64,35 @@ test('wrapped entries still honor their envelope timestamp', async () => {
     assert.deepEqual(hit?.value, {title: 'new'})
 })
 
+test('wrapped entries with non-object payloads are ignored and reloaded', async () => {
+    const files = new Map<string, string>()
+    const keys = buildCacheKeys('douban', '3408344')
+
+    for (const invalid of [null, 'invalid', 42, true, []]) {
+        files.set(keys.r2, JSON.stringify({v: 1, ts: Date.now(), data: invalid}))
+        assert.equal(await readCache(fsStore(files), keys, 600), undefined)
+    }
+
+    let calls = 0
+    const result = await readThrough({
+        memoryKey: 'invalid-wrapped-reload-test',
+        store: fsStore(files),
+        keys,
+        ttlSeconds: 600,
+        loader: async () => {
+            calls++
+            return {title: 'reloaded'}
+        },
+    })
+
+    assert.equal(calls, 1)
+    assert.equal(result.layer, undefined)
+    assert.deepEqual(result.value, {title: 'reloaded'})
+    const raw = files.get(keys.r2)
+    assert.ok(raw)
+    assert.deepEqual(JSON.parse(raw).data, {title: 'reloaded'})
+})
+
 test('expired legacy entries are reloaded and rewritten as envelopes', async () => {
     const files = new Map<string, string>()
     const keys = buildCacheKeys('douban', '1292052')
