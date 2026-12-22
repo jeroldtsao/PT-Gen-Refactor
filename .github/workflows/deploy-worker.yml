@@ -1,6 +1,10 @@
 name: Deploy Worker
 
+# 推送到 main 后自动部署；同时保留手动触发，便于重跑或单独发布。
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
