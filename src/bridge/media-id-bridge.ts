@@ -12,12 +12,12 @@ import {VERSION} from '../version'
 /**
  * 媒体 ID 桥接：IMDb ID / 豆瓣 ID / 片名（+年份）互查，并可按需补全 Bangumi 条目。
  *
- * 迁移自 v1 的 `worker/src/utils/mediaIdBridge.js`，行为保持一致：
- * - doubanid：WMDB 详情 → 失败时回退豆瓣页面拿 imdb_id
- * - imdbid：TMDB find 优先（精确匹配 movie/tv）→ 回查豆瓣搜索补 doubanid；
- *   拿不到时回退 IMDb 页面 + WMDB 按片名搜索
+ * - doubanid：先读豆瓣条目页（拿 imdb_id 与中文/外文片名）→ TMDB find 补 tmdbid/tmdbtype；
+ *   豆瓣没有 IMDb ID 时按片名 + 年份用 TMDB 搜索反查；豆瓣页面失败才回退 WMDB
+ * - imdbid：TMDB find 优先（精确匹配 movie/tv）→ 豆瓣搜索补 doubanid（片名必须命中）；
+ *   拿不到豆瓣时用 WMDB 快速兜底，仍拿不到则返回 IMDb + TMDB 的部分结果
  * - name(+year)：WMDB 搜索
- * - 额外支持 `bangumi=1`：按片名在 Bangumi 搜索动画条目，补 `bangumiid` / `bangumi`
+ * - 额外支持 `bangumi=1`：按片名 / 别名在 Bangumi 搜索动画条目，补 `bangumiid` / `bangumi`
  */
 
 const WMDB_SEARCH_URL = 'https://api.wmdb.tv/api/v1/movie/search'
@@ -27,9 +27,13 @@ const DOUBAN_SEARCH_URL = 'https://search.douban.com/movie/subject_search'
 const AVAILABLE_PARAMS = ['imdbid', 'doubanid', 'name', 'year', 'bangumi'] as const
 const DEFAULT_SEARCH_LIMIT = 10
 
-const WMDB_TIMEOUT_MS = 12_000
+// WMDB 只做兜底：限流严格且数据陈旧，失败就快速放弃，不阻塞主流程
+const WMDB_TIMEOUT_MS = 3_000
 const TMDB_TIMEOUT_MS = 8_000
-const SEARCH_TIMEOUT_MS =12_000
+const SEARCH_TIMEOUT_MS = 12_000
+// 映射关系是稳定数据，缓存时间长一点，减少重复外部请求
+const BRIDGE_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+const BANGUMI_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 
 const BRIDGE_HEADERS = Object.freeze({
     Accept: 'application/json',
@@ -92,9 +96,9 @@ function attachSearchNames(item: BridgeItem, names: string[]): BridgeItem {
     return item
 }
 
-// 桥接结果缓存：外部接口（WMDB / 豆瓣搜索）查询一次成本不低，TTL 10 分钟
-const bridgeCache = new TtlCache<BridgeItem[]>(10 * 60 * 1000, 1000)
-const bangumiCache = new TtlCache<{bangumiid: string; bangumi: string} | null>(30 * 60 * 1000, 1000)
+// 桥接结果缓存：外部接口（豆瓣 / TMDB / 搜索）查询一次成本不低
+const bridgeCache = new TtlCache<BridgeItem[]>(BRIDGE_CACHE_TTL_MS, 1000)
+const bangumiCache = new TtlCache<{bangumiid: string; bangumi: string} | null>(BANGUMI_CACHE_TTL_MS, 1000)
 
 const isChineseText = (text: unknown): text is string =>
     typeof text === 'string' && /[㐀-鿿豈-﫿]/.test(text)
@@ -256,24 +260,68 @@ function pickPreferredBridgeItem(items: BridgeItem[] | undefined, imdbid: string
     return items[0] || null
 }
 
-function scoreDoubanSearchItem(item: DoubanSearchItem, candidate: { name?: string; original_name?: string; year?: string; tmdbtype?: TmdbType }): number {
-    const title = cleanTitle(item?.title)
-    const abstract = String(item?.abstract || '').toLowerCase()
-    const candidateTitle = cleanTitle(candidate?.name || candidate?.original_name)
-    const originalTitle = cleanTitle(candidate?.original_name)
+interface DoubanCandidateInput {
+    name?: string
+    original_name?: string
+    year?: string
+    tmdbtype?: TmdbType
+    searchNames?: string[]
+}
+
+/**
+ * 豆瓣搜索结果打分。
+ *
+ * 之前年份对上就能达到阈值，片名毫不相干也会被当成命中，容易错链。
+ * 现在要求标题或简介里至少命中一个候选片名（名称匹配是硬条件），
+ * 年份和类型只做加减分。
+ */
+function scoreDoubanSearchItem(
+    item: DoubanSearchItem,
+    candidate: DoubanCandidateInput,
+): {score: number; nameMatched: boolean} {
+    const candidateNames = [
+        candidate?.name,
+        candidate?.original_name,
+        ...(Array.isArray(candidate?.searchNames) ? candidate.searchNames : []),
+    ]
+        .map((value) => normalizeMatchText(String(value ?? '')))
+        .filter(Boolean)
+    const titleNorm = normalizeMatchText(item?.name || '')
+    const abstractNorm = normalizeMatchText(item?.abstract || '')
     const candidateYear = normalizeYear(candidate?.year) || ''
 
-    let score = 0
-    if (candidateYear && String(item?.year || '') === candidateYear) score += 3
-    if (candidateTitle && title.includes(candidateTitle)) score += 5
-    if (originalTitle && title.toLowerCase().includes(originalTitle.toLowerCase())) {
-        score += 4
+    let titleScore = 0
+    let nameMatched = false
+    for (const name of candidateNames) {
+        if (titleNorm && titleNorm === name) {
+            titleScore = Math.max(titleScore, 6)
+            nameMatched = true
+            continue
+        }
+        if (
+            titleNorm.length >= 2 &&
+            name.length >= 2 &&
+            (titleNorm.includes(name) || name.includes(titleNorm))
+        ) {
+            titleScore = Math.max(titleScore, 4)
+            nameMatched = true
+            continue
+        }
+        if (name.length >= 3 && abstractNorm.includes(name)) {
+            titleScore = Math.max(titleScore, 2)
+            nameMatched = true
+        }
     }
-    if (candidate?.tmdbtype === 'tv' && item?.subtype === 'tv') score += 2
-    if (candidate?.tmdbtype === 'movie' && item?.subtype === 'movie') score += 2
-    if (originalTitle && abstract.includes(originalTitle.toLowerCase())) score += 2
 
-    return score
+    let score = titleScore
+    if (candidateYear && item?.year) {
+        score += String(item.year) === candidateYear ? 3 : -3
+    }
+    if (candidate?.tmdbtype && item?.subtype) {
+        score += candidate.tmdbtype === item.subtype ? 2 : -1
+    }
+
+    return {score, nameMatched}
 }
 
 function buildBridgeItem(input: {
@@ -450,6 +498,112 @@ async function fetchTmdbByImdbId(client: HttpClient, config: AppConfig, imdbid: 
     return null
 }
 
+interface TmdbSearchResult {
+    id?: unknown
+    title?: unknown
+    name?: unknown
+    original_title?: unknown
+    original_name?: unknown
+    release_date?: unknown
+    first_air_date?: unknown
+}
+
+interface TmdbSearchHit {
+    tmdbid: number
+    tmdbtype: TmdbType
+}
+
+async function fetchTmdbSearchResults(
+    client: HttpClient,
+    config: AppConfig,
+    mediaType: TmdbType,
+    query: string,
+    year: string,
+): Promise<TmdbSearchResult[]> {
+    if (!config.tmdbApiKey?.trim()) return []
+
+    const params = new URLSearchParams({
+        query,
+        language: 'zh-CN',
+        include_adult: 'false',
+    })
+    if (year) {
+        if (mediaType === 'movie') params.set('year', year)
+        else params.set('first_air_date_year', year)
+    }
+
+    const target = tmdbAuth(config, `${TMDB_API_URL}/search/${mediaType}?${params.toString()}`)
+    const response = await client.request(target.url, {
+        timeoutMs: TMDB_TIMEOUT_MS,
+        headers: {Accept: 'application/json', 'User-Agent': `PT-Gen-Refactor/${VERSION}`, ...target.headers},
+    })
+    if (!response.ok) return []
+
+    const payload = safeParseJson<{results?: TmdbSearchResult[]}>(await response.text())
+    return Array.isArray(payload?.results) ? payload.results : []
+}
+
+/**
+ * 豆瓣条目没有 IMDb ID 时（常见于国产片），用 TMDB 搜索按片名 + 年份反查 TMDB ID。
+ * 只接受片名归一化后完全一致且年份一致的结果，拿不准时返回 null。
+ */
+async function searchTmdbByTitle(
+    client: HttpClient,
+    config: AppConfig,
+    input: {names: string[]; year: string; preferTv?: boolean},
+): Promise<TmdbSearchHit | null> {
+    if (!config.tmdbApiKey?.trim()) return null
+
+    const queryNames = [...new Set(input.names.map((value) => String(value ?? '').trim()).filter(Boolean))]
+    const normalizedNames = [...new Set(queryNames.map(normalizeMatchText).filter(Boolean))]
+    if (normalizedNames.length === 0) return null
+
+    const best: {value: (TmdbSearchHit & {score: number}) | null} = {value: null}
+    for (const queryName of queryNames.slice(0, 2)) {
+        const mediaTypes: TmdbType[] = input.preferTv ? ['tv', 'movie'] : ['movie', 'tv']
+        const batches = await Promise.all(
+            mediaTypes.map(async (mediaType) => {
+                try {
+                    return {mediaType, results: await fetchTmdbSearchResults(client, config, mediaType, queryName, input.year)}
+                } catch (error) {
+                    console.warn(
+                        `[bridge] TMDB search failed for "${queryName}":`,
+                        error instanceof Error ? error.message : error,
+                    )
+                    return {mediaType, results: [] as TmdbSearchResult[]}
+                }
+            }),
+        )
+
+        for (const {mediaType, results} of batches) {
+            for (const result of results) {
+                const id = Number(result?.id)
+                if (!Number.isFinite(id) || id <= 0) continue
+
+                const titles = [result?.title, result?.name, result?.original_title, result?.original_name]
+                    .map((value) => normalizeMatchText(String(value ?? '')))
+                    .filter(Boolean)
+                if (!normalizedNames.some((name) => titles.includes(name))) continue
+
+                const resultYear = String(result?.release_date ?? result?.first_air_date ?? '').slice(0, 4)
+                if (input.year && resultYear && resultYear !== input.year) continue
+
+                let score = 10
+                if (input.year && resultYear === input.year) score += 3
+                if (input.preferTv && mediaType === 'tv') score += 2
+                if (!input.preferTv && mediaType === 'movie') score += 1
+                if (!best.value || score > best.value.score) {
+                    best.value = {tmdbid: id, tmdbtype: mediaType, score}
+                }
+            }
+        }
+
+        if (best.value && best.value.score >= 13) break
+    }
+
+    return best.value ? {tmdbid: best.value.tmdbid, tmdbtype: best.value.tmdbtype} : null
+}
+
 function parseDoubanSearchTitle(title: unknown): {name: string; year: string} {
     const normalized = String(title ?? '').replace(/‎/g, '').trim()
     const yearMatch = normalized.match(/\((\d{4})\)\s*$/)
@@ -523,7 +677,7 @@ async function searchDoubanByName(client: HttpClient, config: AppConfig, name: s
 async function resolveDoubanIdForCandidate(
     client: HttpClient,
     config: AppConfig,
-    candidate: { name?: string; original_name?: string; year?: string; tmdbtype?: TmdbType; searchNames?: string[] },
+    candidate: DoubanCandidateInput,
 ): Promise<DoubanSearchItem | null> {
     const names = [
         ...(Array.isArray(candidate?.searchNames) ? candidate.searchNames : []),
@@ -540,7 +694,8 @@ async function resolveDoubanIdForCandidate(
         return true
     })
 
-    for (const name of uniqueNames) {
+    // 最多尝试前三个名字，避免为不确定的条目消耗过多搜索请求
+    for (const name of uniqueNames.slice(0, 3)) {
         try {
             const results = await searchDoubanByName(client, config, name)
             if (results.length === 0) {
@@ -548,10 +703,11 @@ async function resolveDoubanIdForCandidate(
             }
 
             const scored = results
-                .map((item) => ({item, score: scoreDoubanSearchItem(item, candidate)}))
+                .map((item) => ({item, ...scoreDoubanSearchItem(item, candidate)}))
+                .filter((entry) => entry.nameMatched && entry.score >= 4)
                 .sort((a, b) => b.score - a.score)
             const best = scored[0]
-            if (best?.score >= 3) {
+            if (best) {
                 return best.item
             }
         } catch (error) {
@@ -579,24 +735,6 @@ function buildNameCandidates(imdbData: { title?: string; original_title?: string
     })
 }
 
-function delay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-async function withSearchRetry<T>(searchFn: () => Promise<T>): Promise<T> {
-    try {
-        return await searchFn()
-    } catch (error) {
-        if (!(error instanceof ApiError) || error.symbol !== 'RATE_LIMITED') {
-            throw error
-        }
-
-        console.warn('[bridge] WMDB search hit rate limit, retrying once after 10.5s')
-        await delay(10_500)
-        return await searchFn()
-    }
-}
-
 async function cached<T extends BridgeItem[]>(key: string, loader: () => Promise<T>): Promise<T> {
     const hit = bridgeCache.get(key)
     if (hit) return hit as T
@@ -605,8 +743,63 @@ async function cached<T extends BridgeItem[]>(key: string, loader: () => Promise
     return value
 }
 
-async function resolveByDoubanId(client: HttpClient, config: AppConfig, doubanid: string): Promise<BridgeItem[]> {
-    return cached(`v3_douban_${doubanid}`, async () => {
+async function resolveByDoubanId(client: HttpClient, config: AppConfig, doubanid: string): Promise<InternalCandidate[]> {
+    return cached(`v4_douban_${doubanid}`, async () => {
+        let doubanData: Awaited<ReturnType<typeof fetchDoubanSubject>> | null = null
+        try {
+            // 只取条目基础字段和 IMDb ID，不拉 IMDb 评分
+            doubanData = await fetchDoubanSubject(client, config, doubanid, {full: false, skipImdbRating: true})
+        } catch (error) {
+            console.warn(`[bridge] Douban subject lookup failed:`, error instanceof Error ? error.message : error)
+        }
+
+        if (doubanData?.success) {
+            const imdbid = normalizeImdbId(doubanData.imdb_id)
+            const item: InternalCandidate = {
+                doubanid: toNumericIdValue(doubanid),
+                name: firstNonEmpty(doubanData.chinese_title, doubanData.foreign_title),
+                year: firstNonEmpty(doubanData.year),
+            }
+            const searchNames = [
+                doubanData.chinese_title,
+                doubanData.foreign_title,
+                ...(Array.isArray(doubanData.aka) ? doubanData.aka : []),
+            ]
+                .map((value) => String(value ?? '').trim())
+                .filter(Boolean)
+
+            if (imdbid) {
+                item.imdbid = imdbid
+                try {
+                    const tmdb = await fetchTmdbByImdbId(client, config, imdbid)
+                    if (tmdb) {
+                        item.tmdbid = tmdb.tmdbid
+                        item.tmdbtype = tmdb.tmdbtype
+                        searchNames.push(...(tmdb._searchNames ?? []))
+                    }
+                } catch (error) {
+                    console.warn(
+                        `[bridge] TMDB lookup by Douban IMDb ID failed:`,
+                        error instanceof Error ? error.message : error,
+                    )
+                }
+            } else {
+                // 豆瓣没填 IMDb ID（常见于国产片）：按片名 + 年份在 TMDB 反查
+                const tmdb = await searchTmdbByTitle(client, config, {
+                    names: searchNames,
+                    year: item.year,
+                    preferTv: Boolean(doubanData.episodes),
+                })
+                if (tmdb) {
+                    item.tmdbid = toNumericIdValue(tmdb.tmdbid)
+                    item.tmdbtype = tmdb.tmdbtype
+                }
+            }
+
+            return [attachSearchNames(item, searchNames)]
+        }
+
+        // 豆瓣页面失败（被风控等）时才回退 WMDB，快速失败不阻塞
         try {
             const item = await fetchWmdbByDoubanId(client, config, doubanid)
             if (item) {
@@ -614,26 +807,6 @@ async function resolveByDoubanId(client: HttpClient, config: AppConfig, doubanid
             }
         } catch (error) {
             console.warn(`[bridge] WMDB Douban detail lookup failed:`, error instanceof Error ? error.message : error)
-        }
-
-        let fallbackImdbId: string | null = ''
-        let doubanData: Awaited<ReturnType<typeof fetchDoubanSubject>> | null = null
-        try {
-            doubanData = await fetchDoubanSubject(client, config, doubanid, {full: false})
-            fallbackImdbId = normalizeImdbId(doubanData?.imdb_id)
-        } catch (error) {
-            console.warn(`[bridge] Douban subject fallback failed:`, error instanceof Error ? error.message : error)
-        }
-
-        if (doubanData?.success && fallbackImdbId) {
-            return [
-                {
-                    doubanid: toNumericIdValue(doubanid),
-                    imdbid: fallbackImdbId,
-                    name: firstNonEmpty(doubanData.chinese_title, doubanData.foreign_title),
-                    year: firstNonEmpty(doubanData.year),
-                },
-            ]
         }
 
         throw ApiError.notFound('未找到对应的媒体 ID')
@@ -672,7 +845,7 @@ async function localizeBridgeItem(client: HttpClient, config: AppConfig, item: B
 
 async function resolveByName(client: HttpClient, config: AppConfig, name: string, year: string): Promise<BridgeItem[]> {
     return cached(`v3_name_${name}_${year || 'any'}`, async () => {
-        const data = await withSearchRetry(() => searchWmdbByName(client, config, name, year))
+        const data = await searchWmdbByName(client, config, name, year)
         if (data.length === 0) {
             throw ApiError.notFound('未找到对应的媒体 ID')
         }
@@ -690,10 +863,9 @@ interface ImdbFallbackData {
     year?: number | string
 }
 
-async function resolveByImdbId(client: HttpClient, config: AppConfig, imdbid: string): Promise<BridgeItem[]> {
-    return cached(`v3_imdb_${imdbid}`, async () => {
+async function resolveByImdbId(client: HttpClient, config: AppConfig, imdbid: string): Promise<InternalCandidate[]> {
+    return cached(`v4_imdb_${imdbid}`, async () => {
         let tmdbItem: InternalCandidate | null = null
-
         try {
             tmdbItem = await fetchTmdbByImdbId(client, config, imdbid)
         } catch (error) {
@@ -724,58 +896,49 @@ async function resolveByImdbId(client: HttpClient, config: AppConfig, imdbid: st
             }
         }
 
+        // 豆瓣搜索没命中时，再用 WMDB 精确匹配兜底（最多两个名字，失败即止）
         let imdbData: ImdbFallbackData | null = null
-        try {
-            const outcome = await fetchTitle(client, config, imdbid, {full: false})
-            imdbData = outcome.data as unknown as ImdbFallbackData
-        } catch (error) {
-            console.warn(`[bridge] IMDb title fallback failed:`, error instanceof Error ? error.message : error)
-        }
-
-        if (!imdbData && !tmdbItem) {
-            throw ApiError.notFound('未找到对应的媒体 ID')
+        if (!tmdbItem) {
+            try {
+                const outcome = await fetchTitle(client, config, imdbid, {full: false})
+                imdbData = outcome.data as unknown as ImdbFallbackData
+            } catch (error) {
+                console.warn(`[bridge] IMDb title fallback failed:`, error instanceof Error ? error.message : error)
+            }
         }
 
         const year = normalizeYear(imdbData?.year) || normalizeYear(tmdbItem?.year) || ''
-        const names = [...buildNameCandidates(imdbData), tmdbItem?.name]
+        const names = [
+            ...(tmdbItem ? [tmdbItem.name, ...(tmdbItem._searchNames ?? [])] : buildNameCandidates(imdbData)),
+        ]
             .map((value) => String(value ?? '').trim())
             .filter(Boolean)
         const seenCandidates = new Set<string>()
 
         for (const candidate of names) {
+            if (seenCandidates.size >= 2) break
             const candidateKey = candidate.toLowerCase()
             if (seenCandidates.has(candidateKey)) continue
             seenCandidates.add(candidateKey)
 
-            const results = await withSearchRetry(() => searchWmdbByName(client, config, candidate, year))
-            const exact = results.find((item) => item.imdbid === imdbid)
-            if (exact) {
-                return [await localizeBridgeItem(client, config, exact)]
+            try {
+                const results = await searchWmdbByName(client, config, candidate, year)
+                const exact = results.find((item) => item.imdbid === imdbid)
+                if (exact) {
+                    return [await localizeBridgeItem(client, config, exact) as InternalCandidate]
+                }
+            } catch (error) {
+                console.warn(
+                    `[bridge] WMDB fallback failed for "${candidate}":`,
+                    error instanceof Error ? error.message : error,
+                )
+                break
             }
         }
 
+        // 拿不到豆瓣映射时返回已有的部分结果（IMDb + TMDB），由调用方决定是否留空
         if (tmdbItem) {
-            const doubanItem = await resolveDoubanIdForCandidate(client, config, {
-                name: tmdbItem.name,
-                year: tmdbItem.year,
-                tmdbtype: tmdbItem.tmdbtype,
-                searchNames: tmdbItem._searchNames,
-            })
-            if (doubanItem) {
-                return [
-                    attachSearchNames(
-                        {
-                            imdbid: tmdbItem.imdbid,
-                            name: firstNonEmpty(doubanItem.name, tmdbItem.name),
-                            year: firstNonEmpty(doubanItem.year, tmdbItem.year),
-                            tmdbid: tmdbItem.tmdbid,
-                            tmdbtype: tmdbItem.tmdbtype,
-                            doubanid: doubanItem.doubanid,
-                        },
-                        tmdbItem._searchNames ?? [],
-                    ),
-                ]
-            }
+            return [tmdbItem]
         }
 
         throw ApiError.notFound('未找到对应的媒体 ID')

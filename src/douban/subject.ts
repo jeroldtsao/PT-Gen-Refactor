@@ -5,7 +5,7 @@ import {redactUrl} from '../lib/redact'
 import {throwDoubanCookieExpired} from './cookie-error'
 import {DomQuery, cleanDoubanText} from '../lib/dom'
 import {dedupeCelebrities, parseDoubanRole, selectDoubanCast} from './cast'
-import {enrichDoubanImdb} from '../imdb/lookup'
+import {enrichDoubanImdb, fetchDoubanImdbId, imdbTitleLink} from '../imdb/lookup'
 import {assertDoubanCookieUsable, markDoubanCookieInvalid} from './cookie-health'
 import {fetchDoubanSubjectViaBackend} from './backend'
 import {hasDoubanBackend} from '../config'
@@ -366,7 +366,7 @@ export async function fetchDoubanSubject(
     client: HttpClient,
     config: AppConfig,
     sid: string,
-    options: { full: boolean },
+    options: { full: boolean; skipImdbRating?: boolean },
 ): Promise<DoubanData> {
     const baseLink = `https://movie.douban.com/subject/${encodeURIComponent(sid)}/`
 
@@ -375,8 +375,9 @@ export async function fetchDoubanSubject(
         try {
             const data = await fetchDoubanSubjectViaBackend(client, config, sid, options)
 
-            // 后端没取到 IMDb 评分时，用本部署的 IMDb 通道再补一次
-            if (data.imdb_id && data.imdb_rating_average === '0.0') {
+            // 后端没取到 IMDb 评分时，用本部署的 IMDb 通道再补一次；
+            // 只做 ID 桥接时不需要评分，跳过额外的 IMDb 请求
+            if (!options.skipImdbRating && data.imdb_id && data.imdb_rating_average === '0.0') {
                 await enrichDoubanImdb(client, config, data).catch(() => undefined)
             }
             return data
@@ -447,6 +448,17 @@ export async function fetchDoubanSubject(
     }
 
     if (!options.full) {
+        if (options.skipImdbRating) {
+            // 只补 IMDb ID，不拉 IMDb 评分，避免桥接查询多一次外部请求
+            if (!data.imdb_id) {
+                data.imdb_id = await fetchDoubanImdbId(client, config, data.sid).catch((error) => {
+                    console.warn('[douban] IMDb ID 获取失败:', error instanceof Error ? error.message : error)
+                    return ''
+                })
+            }
+            data.imdb_link = imdbTitleLink(data.imdb_id)
+            return data
+        }
         await enrichDoubanImdb(client, config, data)
         return data
     }
